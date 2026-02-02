@@ -1,0 +1,136 @@
+import os
+import random
+import requests
+import asyncio
+
+from aiogram import Bot, Dispatcher
+from aiogram.filters import CommandStart
+from aiogram.types import Message, FSInputFile
+
+# ================== ENV ==================
+
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+OPENAI_KEY = os.getenv("OPENAI_API_KEY")
+CHANNEL_ID = os.getenv("CHANNEL_ID")
+ADMIN_ID = int(os.getenv("ADMIN_ID")) if os.getenv("ADMIN_ID") else None
+
+JAMENDO_ID = os.getenv("JAMENDO_CLIENT_ID")
+SOUNDCLOUD_ID = os.getenv("SOUNDCLOUD_CLIENT_ID")
+
+# ---------- JAMENDO (основне джерело) ----------
+
+def find_track_jamendo():
+    params = {
+        "client_id": JAMENDO_ID,
+        "format": "json",
+        "limit": 10,
+        "tags": "night,chill,urban",
+        "audioformat": "mp32"
+    }
+
+    r = requests.get(
+        "https://api.jamendo.com/v3.0/tracks",
+        params=params,
+        timeout=10
+    )
+    data = r.json().get("results", [])
+    if not data:
+        return None
+
+    track = random.choice(data)
+    audio_url = track["audio"]
+
+    filename = "track.mp3"
+    audio = requests.get(audio_url, timeout=15).content
+    with open(filename, "wb") as f:
+        f.write(audio)
+
+    return {
+        "artist": track["artist_name"],
+        "title": track["name"],
+        "genre": ", ".join(track.get("tags", [])[:2]),
+        "audio": filename
+    }
+
+# ---------- SOUNDCLOUD ----------
+
+def find_track_soundcloud():
+    params = {
+        "client_id": SOUNDCLOUD_ID,
+        "limit": 10,
+        "q": "night chill"
+    }
+
+    r = requests.get(
+        "https://api-v2.soundcloud.com/search/tracks",
+        params=params,
+        timeout=10
+    )
+    tracks = r.json().get("collection", [])
+
+    downloadable = [t for t in tracks if t.get("downloadable")]
+    if not downloadable:
+        return None
+
+    track = random.choice(downloadable)
+    download_url = f"{track['download_url']}?client_id={SOUNDCLOUD_ID}"
+
+    filename = "track.mp3"
+    audio = requests.get(download_url, timeout=20).content
+    with open(filename, "wb") as f:
+        f.write(audio)
+
+    return {
+        "artist": track["user"]["username"],
+        "title": track["title"],
+        "genre": "soundcloud",
+        "audio": filename
+    }
+
+# ---------- YOUTUBE MUSIC ----------
+
+def find_track_youtube_music():
+    return None
+
+# ---------- ОБʼЄДНАНИЙ ПОШУК ----------
+
+def find_track():
+    for source in (
+        find_track_jamendo,
+        find_track_soundcloud,
+        find_track_youtube_music
+    ):
+        try:
+            track = source()
+            if track:
+                return track
+        except Exception as e:
+            print(f"Source error: {e}")
+
+    raise RuntimeError("❌ Не вдалося знайти трек")
+
+# ================== TELEGRAM BOT ==================
+
+dp = Dispatcher()
+
+@dp.message(CommandStart())
+async def start_cmd(message: Message):
+    await message.answer("🎧 Шукаю трек...")
+
+    try:
+        track = await asyncio.to_thread(find_track)
+        audio = FSInputFile(track["audio"])
+        caption = f"🎶 {track['artist']} — {track['title']}"
+        await message.answer_audio(audio, caption=caption)
+    except Exception as e:
+        await message.answer("❌ Не вдалося отримати трек")
+
+async def main():
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN не заданий")
+
+    bot = Bot(BOT_TOKEN)
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
